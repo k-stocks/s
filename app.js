@@ -1,6 +1,6 @@
 const API='https://m.stock.naver.com';
 const DESKTOP='https://stock.naver.com';
-const PROXY_BASE='https://kstocks.hundprint.workers.dev';
+const PROXY_BASE='https://stock-insight-proxy.mcraft-tiger-574.workers.dev';
 const seed=[{name:'삼성전자',code:'005930'},{name:'삼성전자우',code:'005935'},{name:'SK하이닉스',code:'000660'},{name:'한미반도체',code:'042700'},{name:'두산에너빌리티',code:'034020'},{name:'두산',code:'000150'},{name:'현대차',code:'005380'},{name:'기아',code:'000270'},{name:'LG에너지솔루션',code:'373220'},{name:'삼성SDI',code:'006400'},{name:'NAVER',code:'035420'},{name:'카카오',code:'035720'},{name:'제주반도체',code:'080220'},{name:'대원전선',code:'006340'},{name:'대덕전자',code:'353200'}];
 const $=id=>document.getElementById(id), blank='—';
 const FLOW_DATE_KEYS=['tradeDate','date','localDate','localTradedAt','bizdate','tradingDate','bizDate','trdDt','dt','basDt','yyyymmdd','tradeDateYmd','dateString','tradedAt','dealDate','stckBsopDate','ymd','businessDate','tradingDay','stck_bsop_date','bsopDate'];
@@ -1162,26 +1162,43 @@ let invRangeSel=60,invRows=[],invToken=0,invMode='daily';
 const investorTrendCache=new Map(),investorTrendInFlight=new Map();
 function invNet(o,type){
  if(!o||typeof o!=='object')return null;
- const A={foreign:{net:['foreignNetVolume','foreignerNetVolume','foreignPureBuyQuant','foreignerPureBuyQuant'],buy:['foreignBuyVolume','foreignerBuyVolume'],sell:['foreignSellVolume','foreignerSellVolume']},
-  org:{net:['organizationNetVolume','organNetVolume','organizationPureBuyQuant','organPureBuyQuant'],buy:['organizationBuyVolume','organBuyVolume'],sell:['organizationSellVolume','organSellVolume']},
-  indiv:{net:['individualNetVolume','personalNetVolume','retailNetVolume','personNetVolume','individualPureBuyQuant'],buy:['individualBuyVolume','personalBuyVolume','retailBuyVolume'],sell:['individualSellVolume','personalSellVolume','retailSellVolume']}}[type];
+ const A={
+  foreign:{net:['foreignNetVolume','foreignerNetVolume','foreignPureBuyQuant','foreignerPureBuyQuant','foreignPureBuy','foreignerPureBuy','foreignNetBuy','foreignerNetBuy'],buy:['foreignBuyVolume','foreignerBuyVolume'],sell:['foreignSellVolume','foreignerSellVolume'],re:/^(?:foreign|foreigner|frgnr|frgn).*(?:net|pure.?buy)|^(?:net|pure.?buy).*(?:foreign|foreigner|frgnr|frgn)/i},
+  org:{net:['organizationNetVolume','organNetVolume','organizationPureBuyQuant','organPureBuyQuant','organizationPureBuy','organPureBuy','institutionPureBuy','organizationNetBuy'],buy:['organizationBuyVolume','organBuyVolume'],sell:['organizationSellVolume','organSellVolume'],re:/^(?:organization|organ|institution|orgn|기관).*(?:net|pure.?buy)|^(?:net|pure.?buy).*(?:organization|organ|institution|orgn)/i},
+  indiv:{net:['individualNetVolume','personalNetVolume','retailNetVolume','personNetVolume','individualPureBuyQuant','individualPureBuy','personalPureBuy','individualNetBuy'],buy:['individualBuyVolume','personalBuyVolume','retailBuyVolume'],sell:['individualSellVolume','personalSellVolume','retailSellVolume'],re:/^(?:individual|personal|retail|person).*(?:net|pure.?buy)|^(?:net|pure.?buy).*(?:individual|personal|retail|person)/i}
+ }[type];
  const pick=keys=>{for(const k of keys){if(o[k]!==undefined&&o[k]!==null&&o[k]!==''){const v=num(o[k]);if(v!==null)return v}}return null};
- const n=pick(A.net);if(n!==null)return n;
+ let n=pick(A.net);if(n===null){for(const [k,v] of Object.entries(o)){if(A.re.test(k)){n=num(v);if(n!==null)break}}}if(n!==null)return n;
  const b=pick(A.buy),sl=pick(A.sell);return b!==null&&sl!==null?b-sl:null;
+}
+function investorRowsFromResponse(raw,exchange){
+ const dateKeys=[...FLOW_DATE_KEYS,'localTradedAt','tradeDate','bizdate','trdDt','date'];
+ const dateOf=o=>String(dateKeys.map(k=>o?.[k]).find(v=>v!==undefined&&v!==null&&v!=='')??'').replace(/\D/g,'').slice(0,8);
+ const found=objects(raw).filter(o=>dateOf(o));
+ const unique=new Map();
+ for(const it of found){const date=dateOf(it);if(!date||unique.has(date))continue;const nested=it?.[exchange.toLowerCase()]||it?.[exchange]||it;const row={f:invNet(nested,'foreign'),i:invNet(nested,'org'),p:invNet(nested,'indiv')};if(row.f!==null||row.i!==null||row.p!==null)unique.set(date,row)}
+ return unique;
 }
 async function fetchInvestorMap(code,exchange,rows){
  const map=new Map(),seen=new Set();let cursor='';
- for(let page=0;page<Math.ceil(rows/50)+2;page++){
-  const params=new URLSearchParams({code:String(code),exchangeType:exchange,size:'50'});if(cursor)params.set('cursor',cursor);
-  const data=await getJson(`${API}/front-api/stock/domestic/trend?${params.toString()}`);
-  const result=data?.result??data,items=result?.items;if(!Array.isArray(items))break;
-  let added=0;
-  for(const it of items){const date=String(it?.localTradedAt??'').replace(/\D/g,'').slice(0,8);if(!date||map.has(date))continue;const o=it[exchange.toLowerCase()]||it;map.set(date,{f:invNet(o,'foreign'),i:invNet(o,'org'),p:invNet(o,'indiv')});added++}
-  const next=String(result?.cursor??data?.cursor??'');
-  if(map.size>=rows||!result?.hasNext||!next||!added||seen.has(next))break;
-  seen.add(next);cursor=next;
- }
- return map;
+ // 기존 모바일 API를 우선 사용한다.
+ try{
+  for(let page=0;page<Math.ceil(rows/50)+2;page++){
+   const params=new URLSearchParams({code:String(code),exchangeType:exchange,size:'50'});if(cursor)params.set('cursor',cursor);
+   const data=await getJson(`${API}/front-api/stock/domestic/trend?${params.toString()}`);
+   const result=data?.result??data,items=result?.items;if(!Array.isArray(items))break;
+   let added=0;
+   for(const it of items){const date=String(it?.localTradedAt??it?.tradeDate??it?.bizdate??'').replace(/\D/g,'').slice(0,8);if(!date||map.has(date))continue;const o=it[exchange.toLowerCase()]||it;const row={f:invNet(o,'foreign'),i:invNet(o,'org'),p:invNet(o,'indiv')};if(row.f!==null||row.i!==null||row.p!==null){map.set(date,row);added++}}
+   const next=String(result?.cursor??data?.cursor??'');
+   if(map.size>=rows||!result?.hasNext||!next||!added||seen.has(next))break;
+   seen.add(next);cursor=next;
+  }
+ }catch(e){/* 신규 종목은 PC 투자자 동향 API로 재시도 */}
+ if(map.size)return map;
+ // PC 종목 상세의 투자자 동향 API를 대체 경로로 사용한다.
+ const params=new URLSearchParams({tradeType:exchange,startIdx:'0',pageSize:String(Math.min(rows,100))});
+ const raw=await getJson(`${DESKTOP}/api/domestic/detail/${encodeURIComponent(String(code))}/trend?${params.toString()}`);
+ return investorRowsFromResponse(raw,exchange);
 }
 function combineInvestor(kr,nx){
  const add=(a,b)=>a===null||a===undefined?(b??null):b===null||b===undefined?a:a+b;
